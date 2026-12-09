@@ -1,0 +1,5 @@
+# Manifold source, build tree and install prefix are produced by scripts/build-manifold.sh
+/third_party/
+*.test
+*.test.exe
+*.out
