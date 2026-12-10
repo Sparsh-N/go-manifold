@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds Manifold's C API (manifoldc) as static libraries into third_party/install.
+# Builds Manifold's C API (manifoldc) with CMake into third_party/install. Only needed
+# for -tags manifold_system; the default build compiles the bundled csrc/ instead.
 # Works on Linux (gcc/clang) and Windows (MinGW-w64 gcc via Git Bash/MSYS2).
 set -euo pipefail
 
