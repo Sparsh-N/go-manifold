@@ -1,2 +1,7 @@
 * text=auto eol=lf
 *.sh text eol=lf
+
+# Bundled upstream sources and their generated unity files: keep them out of
+# GitHub language stats and collapse them in diffs.
+csrc/** linguist-vendored
+cxx_*.cpp linguist-generated
