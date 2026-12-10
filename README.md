@@ -154,9 +154,9 @@ caps concurrent builds at `GOMAXPROCS`, and each build has a time limit.
 |---|---|
 | `*.go` | The `manifold` package |
 | `csrc/` | Bundled upstream sources: Manifold v3.5.5 (with its C API) and Clipper2, their licences, and `VERSIONS` |
-| `cxx_*.cpp` | Generated one-line stubs that make cgo compile `csrc/` |
+| `cxx_*.cpp` | Generated unity files that make cgo compile `csrc/`: `cxx_clipper2.cpp`, `cxx_manifold.cpp`, `cxx_manifold_smoothing.cpp`, `cxx_manifoldc.cpp` |
 | `cmd/manifold-demo/` | The demo app |
-| `scripts/vendor-manifold.sh` | Regenerates `csrc/` and the stubs from pinned upstream commits |
+| `scripts/vendor-manifold.sh` | Regenerates `csrc/` and the `cxx_*.cpp` files from pinned upstream commits |
 | `scripts/build-manifold.sh` | Builds Manifold with CMake, only for `-tags manifold_system` development |
 | `compare/puregocheck/` | Separate module: robustness comparison against pure-Go CSG libraries |
 
@@ -191,13 +191,14 @@ The alternatives were worse: prebuilt archives mean binary blobs per OS and
 architecture that users must trust, and "install Manifold first" loses most
 users at step one. Details:
 
-- **One stub per translation unit.** cgo only compiles files at the package
-  root, so each `cxx_*.cpp` `#include`s one file from `csrc/`. A single
-  combined file does not compile: upstream reuses names inside anonymous
-  namespaces across files.
+- **One unity file per library.** cgo only compiles files at the package
+  root, so each generated `cxx_*.cpp` `#include`s the `csrc/` sources of one
+  library, in order. Upstream reuses names inside anonymous namespaces across
+  files, and `smoothing.cpp` clashes with `boolean_result.cpp` (both define an
+  anonymous `Barycentric`), so `smoothing.cpp` has a unity file of its own.
 - **Settings cgo will not take as flags.** cgo's flag allowlist rejects
   `-ffp-contract=off` and `-D` values containing `-` (`MANIFOLD_PAR=-1`), so
-  `csrc/config.h`, included first by every stub, sets them with a pragma and
+  `csrc/config.h`, included first by every generated file, sets them with a pragma and
   `#define`s. Upstream disables FMA contraction because fused multiply-adds
   change floating-point results; I checked that the pragma removes FMA
   instructions with `-mfma`.
