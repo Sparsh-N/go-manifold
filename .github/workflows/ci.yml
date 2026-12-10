@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CGO_ENABLED: "1"
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, go ${{ matrix.go }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ['1.24.x', 'stable']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: go.mod
+
+      # cgo on Windows needs a MinGW-w64 gcc (MSVC cannot be used). Use the
+      # runner's preinstalled gcc when it works; otherwise install the UCRT64
+      # toolchain through msys2.
+      - name: Probe preinstalled gcc
+        id: probe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if gcc --version >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install MinGW-w64 gcc via msys2
+        if: runner.os == 'Windows' && steps.probe.outputs.found == 'false'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+  checks:
+    name: checks (ubuntu-latest, go stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go.mod
+
+      - name: gofmt
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Race detector
+        run: go test -race -count=1 ./...
+
+      - name: cgocheck2
+        env:
+          GOEXPERIMENT: cgocheck2
+        run: go test -count=1 ./...
+
+      - name: Repeated runs (live-handle counter)
+        run: go test -count=5 .
+
+  fresh-consumer:
+    name: fresh consumer (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go.mod
+
+      - name: Build and run the README example outside the repo
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          cd "$dir"
+          go mod init consumer
+          go mod edit -replace "github.com/Sparsh-N/go-manifold=$GITHUB_WORKSPACE"
+          awk '/^```go$/{f=1;next} /^```$/{if(f)exit} f' "$GITHUB_WORKSPACE/README.md" > main.go
+          go mod tidy
+          go run .
+          test -s shell.stl
+          echo "shell.stl: $(wc -c < shell.stl) bytes"
+
+  asan:
+    name: asan (ubuntu-latest, go stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: go.mod
+
+      - name: Install clang
+        shell: bash
+        run: |
+          if ! command -v clang >/dev/null 2>&1 || ! command -v clang++ >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
+
+      - name: C-heap leak check (ASan)
+        env:
+          CC: clang
+          CXX: clang++
+        run: go test -asan -count=1 .
