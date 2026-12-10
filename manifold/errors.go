@@ -14,6 +14,29 @@ import (
 // closed (or on a nil *Manifold).
 var ErrClosed = errors.New("manifold: use of closed Manifold")
 
+// ErrInvalidArgument is wrapped by errors for input that the binding rejects
+// in Go before calling C, because Manifold would read out of bounds or hit
+// undefined behaviour instead of returning a status (for example a MeshGL
+// whose slices have inconsistent lengths).
+var ErrInvalidArgument = errors.New("manifold: invalid argument")
+
+func errInvalidArg(op, msg string) error {
+	return fmt.Errorf("manifold: %s: %s: %w", op, msg, ErrInvalidArgument)
+}
+
+// PanicError is returned when a Go callback (warp, SDF, property or OBJ
+// writer function) panics. The panic is recovered inside the callback,
+// because unwinding a Go panic through C++ frames would crash the process;
+// the operation's result is discarded.
+type PanicError struct {
+	Op    string
+	Value any
+}
+
+func (e *PanicError) Error() string {
+	return fmt.Sprintf("manifold: %s: callback panicked: %v", e.Op, e.Value)
+}
+
 // Error is a non-OK status reported by Manifold (ManifoldError in the C API).
 // Compare with errors.Is, for example errors.Is(err, InvalidConstruction).
 type Error int

@@ -44,12 +44,16 @@ func bbox(t *testing.T, m *Manifold) Box {
 	return b
 }
 
-func assertBox(t *testing.T, got Box, min, max [3]float64) {
+func (v Vec3) arr() [3]float64 { return [3]float64{v.X, v.Y, v.Z} }
+
+func nearVec3(a, b Vec3, tol float64) bool {
+	return near(a.X, b.X, tol) && near(a.Y, b.Y, tol) && near(a.Z, b.Z, tol)
+}
+
+func assertBox(t *testing.T, got Box, min, max Vec3) {
 	t.Helper()
-	for i := range 3 {
-		if !near(got.Min[i], min[i], 1e-9) || !near(got.Max[i], max[i], 1e-9) {
-			t.Fatalf("bounding box = %v, want min %v max %v", got, min, max)
-		}
+	if !nearVec3(got.Min, min, 1e-9) || !nearVec3(got.Max, max, 1e-9) {
+		t.Fatalf("bounding box = %v, want min %v max %v", got, min, max)
 	}
 }
 
@@ -63,12 +67,12 @@ func TestPrimitives(t *testing.T) {
 		name     string
 		make     func() (*Manifold, error)
 		vol      float64
-		min, max [3]float64
+		min, max Vec3
 	}{
-		{"unit cube", func() (*Manifold, error) { return Cube(1, 1, 1, false) }, 1, [3]float64{0, 0, 0}, [3]float64{1, 1, 1}},
-		{"centred box", func() (*Manifold, error) { return Cube(2, 4, 6, true) }, 48, [3]float64{-1, -2, -3}, [3]float64{1, 2, 3}},
-		{"cylinder", func() (*Manifold, error) { return Cylinder(2, 1, 1, segs, false) }, cylVol, [3]float64{-1, -1, 0}, [3]float64{1, 1, 2}},
-		{"centred cylinder", func() (*Manifold, error) { return Cylinder(2, 1, 1, segs, true) }, cylVol, [3]float64{-1, -1, -1}, [3]float64{1, 1, 1}},
+		{"unit cube", func() (*Manifold, error) { return Cube(1, 1, 1, false) }, 1, Vec3{0, 0, 0}, Vec3{1, 1, 1}},
+		{"centred box", func() (*Manifold, error) { return Cube(2, 4, 6, true) }, 48, Vec3{-1, -2, -3}, Vec3{1, 2, 3}},
+		{"cylinder", func() (*Manifold, error) { return Cylinder(2, 1, 1, segs, false) }, cylVol, Vec3{-1, -1, 0}, Vec3{1, 1, 2}},
+		{"centred cylinder", func() (*Manifold, error) { return Cylinder(2, 1, 1, segs, true) }, cylVol, Vec3{-1, -1, -1}, Vec3{1, 1, 1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,8 +93,9 @@ func TestSphere(t *testing.T) {
 		t.Errorf("volume = %v, want in [0.98, 1) × %v", v, want)
 	}
 	b := bbox(t, m)
+	lo, hi := b.Min.arr(), b.Max.arr()
 	for i := range 3 {
-		if b.Min[i] < -1-1e-9 || b.Max[i] > 1+1e-9 || b.Max[i] < 0.99 || b.Min[i] > -0.99 {
+		if lo[i] < -1-1e-9 || hi[i] > 1+1e-9 || hi[i] < 0.99 || lo[i] > -0.99 {
 			t.Fatalf("bounding box = %v, want within [-1, 1] and touching it", b)
 		}
 	}
@@ -131,23 +136,23 @@ func TestTransforms(t *testing.T) {
 	box := own(t)(Cube(2, 1, 1, false))
 
 	moved := own(t)(box.Translate(1, 2, 3))
-	assertBox(t, bbox(t, moved), [3]float64{1, 2, 3}, [3]float64{3, 3, 4})
+	assertBox(t, bbox(t, moved), Vec3{1, 2, 3}, Vec3{3, 3, 4})
 
 	// 90° about Z maps (x, y) to (-y, x).
 	turned := own(t)(box.Rotate(0, 0, 90))
-	assertBox(t, bbox(t, turned), [3]float64{-1, 0, 0}, [3]float64{0, 2, 1})
+	assertBox(t, bbox(t, turned), Vec3{-1, 0, 0}, Vec3{0, 2, 1})
 	if v := volume(t, turned); !near(v, 2, 1e-9) {
 		t.Errorf("rotated volume = %v, want 2", v)
 	}
 
 	scaled := own(t)(box.Scale(2, 3, 4))
-	assertBox(t, bbox(t, scaled), [3]float64{0, 0, 0}, [3]float64{4, 3, 4})
+	assertBox(t, bbox(t, scaled), Vec3{0, 0, 0}, Vec3{4, 3, 4})
 	if v := volume(t, scaled); !near(v, 48, 1e-9) {
 		t.Errorf("scaled volume = %v, want 48", v)
 	}
 
 	// The original is unchanged.
-	assertBox(t, bbox(t, box), [3]float64{0, 0, 0}, [3]float64{2, 1, 1})
+	assertBox(t, bbox(t, box), Vec3{0, 0, 0}, Vec3{2, 1, 1})
 }
 
 func TestBooleans(t *testing.T) {
@@ -158,11 +163,11 @@ func TestBooleans(t *testing.T) {
 		name     string
 		op       func() (*Manifold, error)
 		vol      float64
-		min, max [3]float64
+		min, max Vec3
 	}{
-		{"union", func() (*Manifold, error) { return a.Union(b) }, 1.5, [3]float64{0, 0, 0}, [3]float64{1.5, 1, 1}},
-		{"difference", func() (*Manifold, error) { return a.Difference(b) }, 0.5, [3]float64{0, 0, 0}, [3]float64{0.5, 1, 1}},
-		{"intersection", func() (*Manifold, error) { return a.Intersection(b) }, 0.5, [3]float64{0.5, 0, 0}, [3]float64{1, 1, 1}},
+		{"union", func() (*Manifold, error) { return a.Union(b) }, 1.5, Vec3{0, 0, 0}, Vec3{1.5, 1, 1}},
+		{"difference", func() (*Manifold, error) { return a.Difference(b) }, 0.5, Vec3{0, 0, 0}, Vec3{0.5, 1, 1}},
+		{"intersection", func() (*Manifold, error) { return a.Intersection(b) }, 0.5, Vec3{0.5, 0, 0}, Vec3{1, 1, 1}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -205,7 +210,7 @@ func TestEmptyResult(t *testing.T) {
 	if v := volume(t, m); v != 0 {
 		t.Errorf("volume = %v, want 0", v)
 	}
-	mesh, err := m.Mesh()
+	mesh, err := m.MeshGL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +221,7 @@ func TestEmptyResult(t *testing.T) {
 
 // signedVolume computes the volume enclosed by a mesh via the divergence
 // theorem. It is positive only if triangles wind counter-clockwise from outside.
-func signedVolume(s *Mesh) float64 {
+func signedVolume(s *MeshGL) float64 {
 	pos := func(i uint32) [3]float64 {
 		o := int(i) * s.NumProp
 		return [3]float64{float64(s.VertProperties[o]), float64(s.VertProperties[o+1]), float64(s.VertProperties[o+2])}
@@ -233,7 +238,7 @@ func signedVolume(s *Mesh) float64 {
 // partner, i.e. the mesh is closed and consistently oriented.
 func assertWatertight(t *testing.T, m *Manifold) {
 	t.Helper()
-	s, err := m.Mesh()
+	s, err := m.MeshGL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +258,7 @@ func assertWatertight(t *testing.T, m *Manifold) {
 
 func TestMesh(t *testing.T) {
 	cube := own(t)(Cube(1, 1, 1, false))
-	s, err := cube.Mesh()
+	s, err := cube.MeshGL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +281,7 @@ func TestMesh(t *testing.T) {
 	// A curved Boolean result: mesh volume must match Manifold's volume.
 	sph := own(t)(Sphere(1, 48))
 	u := own(t)(sph.Union(own(t)(sph.Translate(0.7, 0, 0))))
-	us, err := u.Mesh()
+	us, err := u.MeshGL()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +336,7 @@ func TestClosed(t *testing.T) {
 		"Volume":      func(m *Manifold) error { _, err := m.Volume(); return err },
 		"IsEmpty":     func(m *Manifold) error { _, err := m.IsEmpty(); return err },
 		"BoundingBox": func(m *Manifold) error { _, err := m.BoundingBox(); return err },
-		"Mesh":        func(m *Manifold) error { _, err := m.Mesh(); return err },
+		"Mesh":        func(m *Manifold) error { _, err := m.MeshGL(); return err },
 		"Translate":   func(m *Manifold) error { _, err := m.Translate(1, 0, 0); return err },
 		"Rotate":      func(m *Manifold) error { _, err := m.Rotate(0, 0, 90); return err },
 		"Scale":       func(m *Manifold) error { _, err := m.Scale(2, 2, 2); return err },
@@ -455,7 +460,7 @@ func TestConcurrentEvaluationSharingASubtree(t *testing.T) {
 // only does arithmetic, with no allocation or locking.
 func BenchmarkCgoBaseline(b *testing.B) {
 	for b.Loop() {
-		circularSegments(1)
+		CircularSegments(1)
 	}
 }
 
@@ -488,12 +493,12 @@ func BenchmarkCubeCreateClose(b *testing.B) {
 // call per array regardless of size. The triangle count is reported as a metric.
 func BenchmarkMesh(b *testing.B) {
 	m := own(b)(Sphere(1, 128))
-	s, err := m.Mesh()
+	s, err := m.MeshGL()
 	if err != nil {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		if _, err := m.Mesh(); err != nil {
+		if _, err := m.MeshGL(); err != nil {
 			b.Fatal(err)
 		}
 	}

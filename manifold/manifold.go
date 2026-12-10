@@ -24,9 +24,8 @@ import (
 // the result.
 //
 // Laziness: transforms and Booleans only build a CSG tree; the geometry is
-// computed by the first call that needs it (Status, Volume, BoundingBox, Mesh,
-// IsEmpty). That call can take a long time and, being a cgo call, cannot be
-// interrupted.
+// computed by the first call that needs it (Status and every query method).
+// That call can take a long time. Use StatusContext to make it cancellable.
 //
 // Concurrency: distinct handles may be used from different goroutines, including
 // handles that share subtrees (Manifold guards its lazy evaluation with a mutex).
@@ -36,8 +35,9 @@ type Manifold struct {
 	cleanup runtime.Cleanup
 }
 
-// liveHandles counts C manifolds allocated by this package and not yet freed.
-// Tests use it to check that Close and the GC cleanup both free exactly once.
+// liveHandles counts C objects owned by this package's handle types
+// (Manifold, CrossSection, ExecutionContext) and not yet freed. Tests use it
+// to check that Close and the GC cleanup both free exactly once.
 var liveHandles atomic.Int64
 
 func newMem() unsafe.Pointer { return unsafe.Pointer(C.manifold_alloc_manifold()) }
@@ -74,9 +74,10 @@ func (m *Manifold) Close() error {
 
 func (m *Manifold) closed() bool { return m == nil || m.ptr == nil }
 
-// checked wraps a freshly constructed primitive and returns its status as an
-// error. Primitives are evaluated at construction, so this is cheap, and it
-// surfaces bad parameters (for example a negative size) at the call site.
+// checked wraps a freshly constructed manifold and returns its status as an
+// error, closing it on failure. It is used for constructors whose input comes
+// from the caller (primitives, meshes, level sets, files), so bad input is
+// reported at the call site rather than at first use.
 func checked(p *C.ManifoldManifold) (*Manifold, error) {
 	m := wrap(p)
 	if err := statusErr(C.manifold_status(m.ptr)); err != nil {
@@ -86,70 +87,20 @@ func checked(p *C.ManifoldManifold) (*Manifold, error) {
 	return m, nil
 }
 
-func cbool(b bool) C.int {
-	if b {
-		return 1
-	}
-	return 0
-}
-
-// Cube returns an axis-aligned box of size x by y by z. If center is false
-// its minimum corner is at the origin; otherwise it is centred on the origin.
-// Negative or all-zero sizes return InvalidConstruction.
-func Cube(x, y, z float64, center bool) (*Manifold, error) {
-	return checked(C.manifold_cube(newMem(), C.double(x), C.double(y), C.double(z), cbool(center)))
-}
-
-// Sphere returns a sphere of the given radius centred on the origin. segments
-// is the number of segments around the equator; 0 uses Manifold's default for
-// the radius. A non-positive radius returns InvalidConstruction.
-func Sphere(radius float64, segments int) (*Manifold, error) {
-	return checked(C.manifold_sphere(newMem(), C.double(radius), C.int(segments)))
-}
-
-// Cylinder returns a cylinder (or cone, if the radii differ) along +Z.
-// segments is the number of sides; 0 uses Manifold's default. If center is
-// true it spans z = -height/2 .. height/2, otherwise 0 .. height. A
-// non-positive height or invalid radii return InvalidConstruction.
-func Cylinder(height, radiusLow, radiusHigh float64, segments int, center bool) (*Manifold, error) {
-	return checked(C.manifold_cylinder(newMem(), C.double(height), C.double(radiusLow),
-		C.double(radiusHigh), C.int(segments), cbool(center)))
-}
-
-// Translate returns a copy of m moved by (x, y, z).
-func (m *Manifold) Translate(x, y, z float64) (*Manifold, error) {
+// derive runs a C operation that reads m and constructs a new manifold.
+// runtime.KeepAlive keeps m (and so its cleanup) alive until C has returned;
+// without it the GC could free m.ptr mid-call.
+func (m *Manifold) derive(op func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold) (*Manifold, error) {
 	if m.closed() {
 		return nil, ErrClosed
 	}
-	p := C.manifold_translate(newMem(), m.ptr, C.double(x), C.double(y), C.double(z))
+	p := op(newMem(), m.ptr)
 	runtime.KeepAlive(m)
 	return wrap(p), nil
 }
 
-// Rotate returns a copy of m rotated by the given angles in degrees about the
-// X, then Y, then Z axes. Multiples of 90 degrees are exact.
-func (m *Manifold) Rotate(xDeg, yDeg, zDeg float64) (*Manifold, error) {
-	if m.closed() {
-		return nil, ErrClosed
-	}
-	p := C.manifold_rotate(newMem(), m.ptr, C.double(xDeg), C.double(yDeg), C.double(zDeg))
-	runtime.KeepAlive(m)
-	return wrap(p), nil
-}
-
-// Scale returns a copy of m scaled by (x, y, z) about the origin.
-func (m *Manifold) Scale(x, y, z float64) (*Manifold, error) {
-	if m.closed() {
-		return nil, ErrClosed
-	}
-	p := C.manifold_scale(newMem(), m.ptr, C.double(x), C.double(y), C.double(z))
-	runtime.KeepAlive(m)
-	return wrap(p), nil
-}
-
-type booleanFn func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold
-
-func (m *Manifold) boolean(other *Manifold, op booleanFn) (*Manifold, error) {
+// derive2 is derive for operations on two manifolds.
+func (m *Manifold) derive2(other *Manifold, op func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold) (*Manifold, error) {
 	if m.closed() || other.closed() {
 		return nil, ErrClosed
 	}
@@ -159,26 +110,146 @@ func (m *Manifold) boolean(other *Manifold, op booleanFn) (*Manifold, error) {
 	return wrap(p), nil
 }
 
+// query forces evaluation of m and then reads a value from it. Every info
+// method goes through here so an invalid manifold reports its status error
+// instead of a meaningless zero.
+func query[T any](m *Manifold, f func(p *C.ManifoldManifold) T) (T, error) {
+	var zero T
+	if err := m.Status(); err != nil {
+		return zero, err
+	}
+	v := f(m.ptr)
+	runtime.KeepAlive(m)
+	return v, nil
+}
+
+// ---- Constructors ----
+
+// Empty returns a manifold with no geometry.
+func Empty() *Manifold { return wrap(C.manifold_empty(newMem())) }
+
+// Tetrahedron returns a tetrahedron centred on the origin with one vertex at
+// (1, 1, 1).
+func Tetrahedron() *Manifold { return wrap(C.manifold_tetrahedron(newMem())) }
+
+// Cube returns an axis-aligned box of size x by y by z. If center is false
+// its minimum corner is at the origin; otherwise it is centred on the origin.
+// Negative or all-zero sizes return InvalidConstruction.
+func Cube(x, y, z float64, center bool) (*Manifold, error) {
+	return checked(C.manifold_cube(newMem(), C.double(x), C.double(y), C.double(z), cbool(center)))
+}
+
+// Sphere returns a sphere of the given radius centred on the origin. segments
+// is the number of segments around the equator; 0 uses the global circular
+// defaults (see SetCircularSegments). A non-positive radius returns
+// InvalidConstruction.
+func Sphere(radius float64, segments int) (*Manifold, error) {
+	return checked(C.manifold_sphere(newMem(), C.double(radius), C.int(segments)))
+}
+
+// Cylinder returns a cylinder (or cone, if the radii differ) along +Z.
+// segments is the number of sides; 0 uses the global circular defaults. If
+// center is true it spans z = -height/2 .. height/2, otherwise 0 .. height. A
+// non-positive height or invalid radii return InvalidConstruction.
+func Cylinder(height, radiusLow, radiusHigh float64, segments int, center bool) (*Manifold, error) {
+	return checked(C.manifold_cylinder(newMem(), C.double(height), C.double(radiusLow),
+		C.double(radiusHigh), C.int(segments), cbool(center)))
+}
+
+// Clone returns a new handle to the same geometry (manifold_copy). It is cheap:
+// the geometry is shared, not duplicated. Use it when two owners need to Close
+// independently.
+func (m *Manifold) Clone() (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_copy(mem, p)
+	})
+}
+
+// AsOriginal returns a copy of m that is treated as a new original mesh: it
+// gets a new original ID and its faces are re-grouped (manifold_as_original).
+func (m *Manifold) AsOriginal() (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_as_original(mem, p)
+	})
+}
+
+// ---- Transforms ----
+
+// Translate returns a copy of m moved by (x, y, z).
+func (m *Manifold) Translate(x, y, z float64) (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_translate(mem, p, C.double(x), C.double(y), C.double(z))
+	})
+}
+
+// Rotate returns a copy of m rotated by the given angles in degrees about the
+// X, then Y, then Z axes. Multiples of 90 degrees are exact.
+func (m *Manifold) Rotate(xDeg, yDeg, zDeg float64) (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_rotate(mem, p, C.double(xDeg), C.double(yDeg), C.double(zDeg))
+	})
+}
+
+// Scale returns a copy of m scaled by (x, y, z) about the origin.
+func (m *Manifold) Scale(x, y, z float64) (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_scale(mem, p, C.double(x), C.double(y), C.double(z))
+	})
+}
+
+// Transform returns a copy of m with the affine transform t applied.
+func (m *Manifold) Transform(t Mat3x4) (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_transform(mem, p,
+			C.double(t[0].X), C.double(t[0].Y), C.double(t[0].Z),
+			C.double(t[1].X), C.double(t[1].Y), C.double(t[1].Z),
+			C.double(t[2].X), C.double(t[2].Y), C.double(t[2].Z),
+			C.double(t[3].X), C.double(t[3].Y), C.double(t[3].Z))
+	})
+}
+
+// Mirror returns a copy of m reflected across the plane through the origin
+// with the given normal. A zero normal returns an empty manifold.
+func (m *Manifold) Mirror(normal Vec3) (*Manifold, error) {
+	return m.derive(func(mem unsafe.Pointer, p *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_mirror(mem, p, C.double(normal.X), C.double(normal.Y), C.double(normal.Z))
+	})
+}
+
+// ---- Booleans ----
+
+// Boolean returns m <op> other.
+func (m *Manifold) Boolean(other *Manifold, op OpType) (*Manifold, error) {
+	if !op.valid() {
+		return nil, errInvalidArg("Boolean", "unknown OpType")
+	}
+	return m.derive2(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
+		return C.manifold_boolean(mem, a, b, C.ManifoldOpType(op))
+	})
+}
+
 // Union returns m ∪ other. The result is lazy; see the Manifold docs.
 func (m *Manifold) Union(other *Manifold) (*Manifold, error) {
-	return m.boolean(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
+	return m.derive2(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
 		return C.manifold_union(mem, a, b)
 	})
 }
 
 // Difference returns m − other. The result is lazy; see the Manifold docs.
 func (m *Manifold) Difference(other *Manifold) (*Manifold, error) {
-	return m.boolean(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
+	return m.derive2(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
 		return C.manifold_difference(mem, a, b)
 	})
 }
 
 // Intersection returns m ∩ other. The result is lazy; see the Manifold docs.
 func (m *Manifold) Intersection(other *Manifold) (*Manifold, error) {
-	return m.boolean(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
+	return m.derive2(other, func(mem unsafe.Pointer, a, b *C.ManifoldManifold) *C.ManifoldManifold {
 		return C.manifold_intersection(mem, a, b)
 	})
 }
+
+// ---- Status and info ----
 
 // Status forces evaluation of m and returns its error status, or nil if the
 // geometry is valid. Later calls are cheap.
@@ -193,92 +264,76 @@ func (m *Manifold) Status() error {
 
 // IsEmpty reports whether m has no geometry (for example A − A).
 func (m *Manifold) IsEmpty() (bool, error) {
-	if err := m.Status(); err != nil {
-		return false, err
-	}
-	empty := C.manifold_is_empty(m.ptr) != 0
-	runtime.KeepAlive(m)
-	return empty, nil
+	return query(m, func(p *C.ManifoldManifold) bool { return C.manifold_is_empty(p) != 0 })
 }
 
 // Volume returns the enclosed volume of m.
 func (m *Manifold) Volume() (float64, error) {
-	if err := m.Status(); err != nil {
-		return 0, err
-	}
-	v := float64(C.manifold_volume(m.ptr))
-	runtime.KeepAlive(m)
-	return v, nil
+	return query(m, func(p *C.ManifoldManifold) float64 { return float64(C.manifold_volume(p)) })
 }
 
-// Box is an axis-aligned bounding box.
-type Box struct {
-	Min, Max [3]float64
+// SurfaceArea returns the surface area of m.
+func (m *Manifold) SurfaceArea() (float64, error) {
+	return query(m, func(p *C.ManifoldManifold) float64 { return float64(C.manifold_surface_area(p)) })
 }
 
-// BoundingBox returns the axis-aligned bounding box of m. For an empty
-// manifold the box is not finite.
-func (m *Manifold) BoundingBox() (Box, error) {
-	if err := m.Status(); err != nil {
-		return Box{}, err
-	}
-	b := C.manifold_bounding_box(unsafe.Pointer(C.manifold_alloc_box()), m.ptr)
-	runtime.KeepAlive(m)
-	defer C.manifold_delete_box(b)
-	lo, hi := C.manifold_box_min(b), C.manifold_box_max(b)
-	return Box{
-		Min: [3]float64{float64(lo.x), float64(lo.y), float64(lo.z)},
-		Max: [3]float64{float64(hi.x), float64(hi.y), float64(hi.z)},
-	}, nil
+// Genus returns the topological genus (number of handles) of m.
+func (m *Manifold) Genus() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_genus(p)) })
 }
 
-// Mesh is an indexed triangle mesh copied out of Manifold into Go memory.
-type Mesh struct {
-	// NumProp is the number of float32s per vertex in VertProperties. The
-	// first three are always x, y, z; for meshes produced by this package's
-	// current API it is exactly 3.
-	NumProp int
-	// VertProperties holds NumVert()*NumProp floats, vertex by vertex.
-	VertProperties []float32
-	// TriVerts holds 3 vertex indices per triangle, counter-clockwise when
-	// viewed from outside.
-	TriVerts []uint32
+// NumVert returns the number of unique vertex positions.
+func (m *Manifold) NumVert() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_num_vert(p)) })
 }
 
-// NumVert returns the number of vertices.
-func (s *Mesh) NumVert() int {
-	if s.NumProp == 0 {
-		return 0
-	}
-	return len(s.VertProperties) / s.NumProp
+// NumEdge returns the number of edges.
+func (m *Manifold) NumEdge() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_num_edge(p)) })
 }
 
 // NumTri returns the number of triangles.
-func (s *Mesh) NumTri() int { return len(s.TriVerts) / 3 }
-
-// Mesh evaluates m and copies its triangle mesh into Go slices. Each array is
-// copied with a single cgo call (manifoldc memcpys into the Go buffer), so the
-// cgo cost is constant per mesh rather than per vertex.
-func (m *Manifold) Mesh() (*Mesh, error) {
-	if err := m.Status(); err != nil {
-		return nil, err
-	}
-	gl := C.manifold_get_meshgl(unsafe.Pointer(C.manifold_alloc_meshgl()), m.ptr)
-	runtime.KeepAlive(m)
-	defer C.manifold_delete_meshgl(gl)
-
-	out := &Mesh{
-		NumProp:        int(C.manifold_meshgl_num_prop(gl)),
-		VertProperties: make([]float32, int(C.manifold_meshgl_vert_properties_length(gl))),
-		TriVerts:       make([]uint32, int(C.manifold_meshgl_tri_length(gl))),
-	}
-	// Passing a pointer to Go memory is allowed: the buffers contain no Go
-	// pointers and C does not keep them after the call returns.
-	if len(out.VertProperties) > 0 {
-		C.manifold_meshgl_vert_properties(unsafe.Pointer(&out.VertProperties[0]), gl)
-	}
-	if len(out.TriVerts) > 0 {
-		C.manifold_meshgl_tri_verts(unsafe.Pointer(&out.TriVerts[0]), gl)
-	}
-	return out, nil
+func (m *Manifold) NumTri() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_num_tri(p)) })
 }
+
+// NumProp returns the number of extra vertex properties (beyond x, y, z).
+func (m *Manifold) NumProp() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_num_prop(p)) })
+}
+
+// NumPropVert returns the number of property vertices, which can exceed
+// NumVert where properties differ across a seam.
+func (m *Manifold) NumPropVert() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_num_prop_vert(p)) })
+}
+
+// Epsilon returns the numerical precision Manifold uses for m.
+func (m *Manifold) Epsilon() (float64, error) {
+	return query(m, func(p *C.ManifoldManifold) float64 { return float64(C.manifold_epsilon(p)) })
+}
+
+// Tolerance returns m's tolerance for mesh simplification.
+func (m *Manifold) Tolerance() (float64, error) {
+	return query(m, func(p *C.ManifoldManifold) float64 { return float64(C.manifold_get_tolerance(p)) })
+}
+
+// OriginalID returns m's original mesh ID, or -1 if m is a product of
+// several originals (for example a Boolean result).
+func (m *Manifold) OriginalID() (int, error) {
+	return query(m, func(p *C.ManifoldManifold) int { return int(C.manifold_original_id(p)) })
+}
+
+// BoundingBox returns the axis-aligned bounding box of m. For an empty
+// manifold this is EmptyBox (not finite).
+func (m *Manifold) BoundingBox() (Box, error) {
+	return query(m, func(p *C.ManifoldManifold) Box {
+		b := C.manifold_bounding_box(unsafe.Pointer(C.manifold_alloc_box()), p)
+		defer C.manifold_delete_box(b)
+		return Box{vec3FromC(C.manifold_box_min(b)), vec3FromC(C.manifold_box_max(b))}
+	})
+}
+
+// ReserveIDs reserves n consecutive original IDs and returns the first, for
+// tagging meshes passed to OfMeshGL via RunOriginalID.
+func ReserveIDs(n uint32) uint32 { return uint32(C.manifold_reserve_ids(C.uint32_t(n))) }
