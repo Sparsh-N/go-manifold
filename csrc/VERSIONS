@@ -1,0 +1,3 @@
+manifold  v3.5.5 (32271a1a999ce721ffaf5ab10e9746ceeb696547)  Apache-2.0  https://github.com/elalish/manifold
+clipper2  46f639177fe418f9689e8ddb74f08a870c71f5b4  BSL-1.0  https://github.com/AngusJohnson/Clipper2
+          (with manifold's cmake/patches/0001-clipper2-no-iostream.patch applied)
