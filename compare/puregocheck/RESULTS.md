@@ -1,15 +1,14 @@
 # Pure-Go CSG smoke test
 
-Run: 2026-12-08, Go 1.27.4 windows/amd64, `GOWORK=off CGO_ENABLED=0 go build -o puregocheck.exe . && ./puregocheck.exe`
-(`GOWORK=off` is needed because `go-manifold/go.work` does not list this module.)
+Run on 2026-12-08 with Go 1.27.4 on windows/amd64: `CGO_ENABLED=0 go build -o puregocheck.exe . && ./puregocheck.exe`. The table goes to stdout.
 
 ## Libraries
 
 | Library | Import path | Version used | License | Notes |
 |---|---|---|---|---|
-| reactivego/csg | `github.com/reactivego/csg` | **not importable** | MIT | Every tag (v0.0.1 to v0.0.4) has a go.mod declaring `module github.com/vibrantgio/csg`, so `go get github.com/reactivego/csg@v0.0.4` fails with "module declares its path as: github.com/vibrantgio/csg". v0.0.4 has the same commit hash (2055ee5b) as vibrantgio v0.0.4, and v0.0.2 to v0.0.4 Go sources match vibrantgio v0.0.4 byte for byte. It is the same code, so the vibrantgio rows cover it. |
+| reactivego/csg | `github.com/reactivego/csg` | **not importable** | MIT | Every tag declares `module github.com/vibrantgio/csg`, so it can't be fetched under its own path. The sources match vibrantgio v0.0.4, so it isn't tested separately. |
 | vibrantgio/csg | `github.com/vibrantgio/csg` | v0.0.4 (commit 2055ee5b6577) | MIT | csg.js BSP port, float64, PlaneEPSILON 1e-5 |
-| nsgo-dev/game csg | `github.com/nsgo-dev/game/pkg/world3d/csg` | v0.4.0-rc.3 (commit 8d17d1d1f1cf) | Apache-2.0 | Marked "experimental" in doc.go. Not present in v0.3.0, the latest stable tag. BSP with float64 internals, float32 mesh I/O (`FromMesh`/`ToMesh`), T-junction healing in `ToMesh`, and a hard op budget (`maxPolygonBudget = 250000`) that returns `ErrComplexityLimit`. The module pulls in many deps (pgx, quic-go, sqlite, and others) but builds with CGO_ENABLED=0. |
+| nsgo-dev/game csg | `github.com/nsgo-dev/game/pkg/world3d/csg` | v0.4.0-rc.3 (commit 8d17d1d1f1cf) | Apache-2.0 | Marked "experimental" in doc.go and absent from v0.3.0. BSP with float64 internals, float32 mesh I/O, T-junction healing in `ToMesh`, and an op budget that returns `ErrComplexityLimit`. Many dependencies, but it builds with CGO_ENABLED=0. |
 | celer/csg | `github.com/celer/csg/csg` | v0.0.0-20191030161534-d8cc64d610e3 | MIT | csg.js port with octree splitter. No go.mod. |
 
 ## Results
@@ -52,24 +51,22 @@ Each case runs in a child process with a 10 s timeout. Wall ms is the mean per-o
 | celer/csg | s2_small_sphere_minus_rot | ok | 0 | 0.000000 | 0.000000 | 0.00e+00 | 0 | 0 | 0 | 1.51 |
 | celer/csg | s3_sphere_minus_shifted | ok | 5600 | 1.855925 | NaN | n/a | 1008 | 0 | 6 | 104.75 |
 
-No case panicked or hung. The only non-ok status is nsgo's `ErrComplexityLimit`, which it returns cleanly as an error.
+No case panicked or hung. The only error is nsgo's `ErrComplexityLimit`.
 
 ## Observations
 
-- **Volume** was correct (to within 2e-8) on every fixture a to g for every library that returned a result.
-- **Watertightness (vibrantgio, celer)**: a, b and f leave T-junctions (12, 12 and 6 bad edges). In a and b the two pieces do not even share a welded edge (2 components). These are the classic csg.js BSP artifacts. c, e1 and e2 come out closed.
-- **Watertightness (nsgo)**: closed on a, b, c, e1, e2 and f, which is consistent with its T-junction healing pass.
-- **d (edge touch)**: all three libraries return 24 triangles, volume 2.0, and exactly 1 bad edge: the shared edge x=1,y=1, used by 4 triangles. No bad edges exist off that line. The output is two closed boxes that share an edge, so it is not a 2-manifold mesh. No library reports it as two separate solids because none has that concept.
-- **g (sphere minus itself rotated 1e-7 rad)**: vibrantgio and celer return empty (volume 0, which is plausible). nsgo returns `ErrComplexityLimit` after about 8 ms. Supplementary rows s1 to s3 show the limit is about size, not the near-degeneracy. nsgo also fails on the same 960-triangle sphere minus itself (s1) and minus a plainly shifted copy (s3). It succeeds on a 120-triangle sphere (s2).
-- **s3 (non-degenerate sphere minus shifted sphere)**: vibrantgio and celer return 5600 triangles, 1008 bad edges and 6 components. The volume agrees between the two (1.855925) but was not checked against an analytic value.
+- Volume was correct to within 2e-8 on fixtures a to g for every library that returned a result.
+- vibrantgio and celer leave T-junctions on a, b and f (12, 12 and 6 bad edges). In a and b the two pieces don't share a welded edge at all. These are the usual csg.js BSP artifacts.
+- nsgo closes a, b, c, e1, e2 and f, consistent with its T-junction healing pass.
+- Edge touch (d): all three return 24 triangles and volume 2.0, with one bad edge on the shared line x=1,y=1. The output is two closed boxes that touch along an edge, which is not a 2-manifold mesh.
+- Sphere minus a 1e-7 rad rotation of itself (g): vibrantgio and celer return empty, and nsgo returns `ErrComplexityLimit` after about 8 ms. s1 to s3 are extra cases showing that the nsgo limit depends on mesh size: it also fails on the 960-triangle sphere minus itself (s1) and minus a shifted copy (s3), and succeeds on a 120-triangle sphere (s2).
+- s3 (sphere minus shifted sphere): vibrantgio and celer return 5600 triangles, 1008 bad edges and 6 components. Their volumes agree (1.855925), but nobody checked that against an analytic value.
 
 ## Caveats
 
-- All libraries get the same input meshes, built in `fixtures.go` as indexed triangles. No library primitives are used, so tessellation is identical. The csg.js ports receive triangles, not quads or n-gon caps, which can change split counts compared with their native primitives.
-- Cylinder: 32 segments with vertices at 2πk/32, so vertices lie on the axes. Fan caps use a centre vertex. Expected volume = 0.75 · (32/2)·0.5²·sin(2π/32) = 0.5852710 (exact for the polygonal cylinder). The cube's z faces are coplanar with the cylinder caps.
-- Sphere: UV sphere with 32 segments × 16 rings (960 triangles). The copy is rotated by 1e-7 rad about (1,2,3) in float64. nsgo receives float32 positions, so for nsgo the 1e-7 rotation is partly quantised (float32 ulp near 1 is about 6e-8). This does not matter here, because nsgo fails the unrotated case too.
-- Expected for g is about 0, not exactly 0 (the true result is a sliver of about 1e-7 volume). Empty output counts as correct.
-- Wall times are from one Windows machine. Treat them as orders of magnitude, not benchmarks.
-- reactivego/csg could not be imported under its own path (see above). It was not tested separately because its Go code is identical to vibrantgio.
-- s1 to s3 are supplementary diagnostics added beyond the requested fixtures.
-- Raw per-case data: `results.json`. Stderr log: `run.log`.
+- Every library gets the same triangle meshes from `fixtures.go`, so tessellation is identical. The csg.js ports take triangles, not quads or n-gon caps, which can change split counts.
+- Cylinder: 32 segments, so vertices lie on the axes. Expected volume is 0.5852710, exact for the polygonal cylinder. The cube's z faces are coplanar with the cylinder caps.
+- Sphere: UV sphere, 32 by 16 (960 triangles). nsgo takes float32 positions, so its copy of the 1e-7 rotation is partly quantised. That doesn't change the result, since nsgo fails the unrotated case too.
+- Expected volume for g is about 0, not exactly 0. Empty output counts as correct.
+- Wall times come from one Windows machine. Treat them as orders of magnitude.
+- reactivego/csg wasn't tested separately (see above).
