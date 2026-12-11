@@ -1,6 +1,6 @@
 // Package manifold is a Go binding for Manifold
-// (https://github.com/elalish/manifold), a fast and robust library for
-// constructive solid geometry on triangle meshes. Its Booleans are guaranteed
+// (https://github.com/elalish/manifold), a library for constructive solid
+// geometry on triangle meshes. Its Booleans are guaranteed
 // to produce manifold (watertight) output from manifold input, including on
 // coplanar faces and touching edges.
 //

@@ -184,8 +184,8 @@ func TestBooleans(t *testing.T) {
 }
 
 func TestCylinderMinusCube(t *testing.T) {
-	// One of the pure-Go comparison fixtures: the cube's z faces are coplanar
-	// with the cylinder's caps. Removing the x>0, y>0 quadrant leaves 3/4.
+	// The cube's z faces are coplanar with the cylinder's caps. Removing the
+	// x>0, y>0 quadrant leaves 3/4 of the volume.
 	const segs = 32
 	cyl := own(t)(Cylinder(1, 1, 1, segs, false))
 	quad := own(t)(Cube(2, 2, 1, false))
@@ -410,8 +410,7 @@ func TestCleanupFreesUnclosedHandles(t *testing.T) {
 }
 
 func TestConcurrentEvaluationSharingASubtree(t *testing.T) {
-	// Every goroutine subtracts its own cube from one shared sphere handle,
-	// as the service will when a cached subtree appears in several requests.
+	// Every goroutine subtracts its own cube from one shared sphere handle.
 	sphere := own(t)(Sphere(1, 32))
 	const n = 8
 	results := make([]float64, n)
