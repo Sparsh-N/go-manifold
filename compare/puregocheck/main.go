@@ -57,8 +57,6 @@ func main() {
 		}
 	}
 	printTable(results)
-	js, _ := json.MarshalIndent(results, "", "  ")
-	os.WriteFile("results.json", js, 0o644)
 }
 
 func runParent(exe string, li, fi int, timeout time.Duration) CaseResult {

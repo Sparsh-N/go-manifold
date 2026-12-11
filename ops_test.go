@@ -304,7 +304,7 @@ func TestRefineSmoothSimplify(t *testing.T) {
 	}
 	// A coarse sphere smoothed and refined bulges out towards the true sphere.
 	// (Not a tetrahedron: with every edge creased, Manifold v3.5.5 itself
-	// refines it to zero volume; reproduced in plain C, see README.)
+	// refines it to zero volume. See docs/DESIGN.md.)
 	coarse := own(t)(Sphere(1, 16))
 	smooth := own(t)(coarse.SmoothOut(60, 0))
 	rs := own(t)(smooth.Refine(3))

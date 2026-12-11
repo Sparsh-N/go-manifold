@@ -50,9 +50,9 @@ func (cb *callback) recover() {
 }
 
 // run calls f with a handle to cb and returns the callback's error, if any.
-// The handle is deleted when f returns, which is safe because every
-// manifoldc callback runs eagerly within the call (verified in the C source;
-// none is stored for lazy evaluation).
+// The handle is deleted when f returns, which is safe because Manifold runs
+// every callback eagerly within the call and never stores it for lazy
+// evaluation.
 func (cb *callback) run(f func(h C.uintptr_t)) error {
 	h := cgo.NewHandle(cb)
 	defer h.Delete()
